@@ -135,6 +135,46 @@ npm run build
 - Doctor approval is required before doctors can manage appointments and records.
 - The Vite development server is intended for local development. Production hosting requires a deployment configuration.
 
+## Application Screenshots
+
+The gallery shows the CarePoint administrator workspace.
+
+### Admin Overview
+
+![CarePoint admin overview](docs/screenshots/admin-overview.png)
+
+The overview brings dashboard statistics and quick actions together.
+
+### Doctor Applications
+
+![CarePoint doctor applications](docs/screenshots/doctor-applications.png)
+
+Review pending doctor applications and their approval options.
+
+### Doctors & Patients
+
+![CarePoint doctors and patients](docs/screenshots/doctors-patients.png)
+
+Browse the users listed in the administrator workspace.
+
+### Appointments
+
+![CarePoint admin appointments](docs/screenshots/admin-appointments.png)
+
+View appointment details and status in the admin workspace.
+
+### Medical Records
+
+![CarePoint admin medical records](docs/screenshots/admin-medical-records.png)
+
+Review medical records and prescriptions in the records view.
+
+### Billing
+
+![CarePoint admin billing](docs/screenshots/admin-billing.png)
+
+View invoice records in the billing section.
+
 ## GitHub preparation
 
 Review the files to be committed before the first push. Local environment files, configuration backups, logs, build output, installed dependencies and temporary recovery scripts should stay outside the repository. Keep dependency lockfiles and source SQL references in version control after reviewing them for private data. Never upload local credentials or database exports.
