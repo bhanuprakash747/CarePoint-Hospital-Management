@@ -1,0 +1,1 @@
+-- Optional starter departments/doctors can be registered through POST /api/admin/doctors after bootstrapping an administrator.

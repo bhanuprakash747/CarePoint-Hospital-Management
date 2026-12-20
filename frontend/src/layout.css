@@ -1,0 +1,113 @@
+/* Workspace navigation and responsive layout */
+.workspace-nav {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.nav-item:focus-visible,
+.logout:focus-visible,
+.quick-action:focus-visible,
+.text-button:focus-visible {
+  outline: 3px solid #48cdb0;
+  outline-offset: 2px;
+}
+
+.form-label {
+  color: #35534b;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.form-text,
+.invalid-feedback {
+  font-size: 0.8rem;
+}
+
+.table-responsive {
+  max-width: 100%;
+}
+
+.table td,
+.table th {
+  vertical-align: middle;
+}
+
+.table .btn {
+  white-space: nowrap;
+}
+
+.record-edit-form {
+  min-width: 190px;
+}
+
+@media (min-width: 701px) and (max-width: 1000px) {
+  .sidebar { width: 210px; }
+  .main {
+    margin-left: 210px;
+    width: calc(100% - 210px);
+  }
+  .quick-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 700px) {
+  .app-shell { flex-direction: column; }
+  .sidebar {
+    position: sticky;
+    inset: auto;
+    top: 0;
+    width: 100%;
+    padding: 12px 16px 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+  }
+  .sidebar .brand {
+    font-size: 20px;
+    justify-content: flex-start;
+  }
+  .sidebar .small { display: none; }
+  .workspace-nav {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    gap: 4px;
+    padding: 2px 0 6px;
+  }
+  .sidebar .nav-item {
+    flex: 0 0 auto;
+    font-size: 13px;
+    gap: 6px;
+    padding: 8px 10px;
+    margin: 0;
+    white-space: nowrap;
+  }
+  .sidebar .nav-item.active { box-shadow: inset 0 -3px #49d1b1; }
+  .sidebar-bottom {
+    margin: 0;
+    border: 0;
+    padding: 0;
+    gap: 6px;
+  }
+  .sidebar-bottom > div:nth-child(2) { display: none; }
+  .sidebar-bottom .avatar { width: 28px; height: 28px; }
+  .sidebar .logout { display: inline-block; }
+  .main {
+    margin-left: 0;
+    width: 100%;
+    padding: 20px 14px 36px;
+  }
+  .topbar,
+  .section-title {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .topbar h1 { overflow-wrap: anywhere; }
+  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat-label { padding-right: 24px; }
+  .auth-card .brand { font-size: 22px; }
+}
