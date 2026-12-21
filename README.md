@@ -26,6 +26,7 @@ CarePoint is a hospital management and appointment booking application with a Re
 - View dashboard counts, users, appointments, records and invoices.
 - Approve or reject doctor applications.
 - Add approved doctors and issue invoices for completed appointments.
+- Record receipt of offline payments by marking pending invoices as paid.
 
 ## Project layout
 
@@ -50,6 +51,24 @@ docker-compose.yml     Optional isolated container setup
 - MySQL Server 8 and an application account for `hospital_db`
 
 Check local installations with `java -version`, `mvn -version`, `node --version` and `npm --version`.
+
+## Safe startup against an existing schema
+
+The `safe-startup` profile validates Hibernate mappings and checks the generated appointment column and unique index. It disables SQL initialization, Flyway and Liquibase, and skips the appointment migration, doctor backfill and administrator bootstrap runners. Missing schema elements fail startup. It does not provision or repair a database. Normal startup retains the existing update and runner behavior.
+
+Use an already provisioned schema and the existing private backend environment variables. In PowerShell, from the project root, run
+
+```powershell
+mvn spring-boot:run "-Dspring-boot.run.profiles=safe-startup"
+```
+
+Then check the health endpoint from a second terminal
+
+```powershell
+(Invoke-WebRequest http://localhost:8080/api/health -UseBasicParsing).StatusCode
+```
+
+If validation fails, review the schema separately before authorizing any migration. Do not switch to ordinary startup to bypass the failure. The profile controls startup operations. Normal application requests can still write data.
 
 ## Windows development setup
 
@@ -106,7 +125,7 @@ All paths are relative to the backend base URL. Application routes use JSON wher
 | Doctor availability | `GET`, `POST /api/doctors/me/availability`; `PUT`, `DELETE /api/doctors/me/availability/{slotId}` |
 | Appointments | `GET`, `POST /api/appointments`; `PATCH /api/appointments/{id}/status` |
 | Medical records | `GET`, `POST /api/records`; `PUT /api/records/{id}`; `GET /api/records/{id}/audit` |
-| Invoices | `GET`, `POST /api/invoices` |
+| Invoices | `GET`, `POST /api/invoices`; `PATCH /api/invoices/{id}/mark-paid` |
 | Administration | `GET /api/admin/dashboard`, `GET /api/admin/users`, `GET /api/admin/doctors/pending`, `PATCH /api/admin/doctors/{id}/approval`, `POST /api/admin/doctors` |
 
 ## Tests and builds
@@ -149,20 +168,67 @@ npm run build
 
 ### Latest regression results
 
-- Ordinary Maven suite: 6 passed, 0 failures, 0 errors, 0 skipped (H2).
-- Frontend Vitest suite: 12 passed. The Vite production build succeeded.
+- Ordinary Maven suite: 14 passed, 0 failures, 0 errors, 0 skipped (H2 and isolated unit tests).
+- Frontend Vitest suite: 23 passed. The Vite production build succeeded.
 - The reported MySQL 8.0.46 V3 verification passed: 1 test, 0 failures, 0 errors, 0 skipped. Flyway validation and Hibernate initialization succeeded.
 - A complete fresh-schema migration run and historical fixture preservation remain unverified. The read-only V3 verification does not replace those behavioral tests.
 
 ## Current limitations
 
+- Administrators can confirm receipt of an offline payment from Billing. The action updates the invoice's paid status, and patients see the updated status after refreshing. Billing totals show billed, paid and outstanding amounts. CarePoint does not transfer money or verify receipt with a bank.
 - Invoices are billing records entered by an administrator. **Payment processing and a payment gateway are not implemented.**
 - Doctor approval is required before doctors can manage appointments and records.
 - The Vite development server is intended for local development. Production hosting requires a deployment configuration.
 
 ## Application Screenshots
 
-The gallery shows the CarePoint administrator workspace.
+The patient and doctor screenshots were captured from an isolated H2-backed CarePoint instance using synthetic accounts and records. The administrator gallery below retains the existing project screenshots.
+
+### Sign in
+
+![CarePoint sign in](docs/screenshots/login.png)
+
+### Patient workspace
+
+![Patient overview](docs/screenshots/patient-dashboard.png)
+
+Overview and quick actions.
+
+![Patient doctor search and booking](docs/screenshots/patient-find-doctors.png)
+
+Search approved doctors and select a time for booking.
+
+![Patient appointments](docs/screenshots/patient-appointments.png)
+
+Review appointment history and available actions.
+
+![Patient medical records](docs/screenshots/patient-medical-records.png)
+
+View visit records and prescriptions.
+
+![Patient invoices](docs/screenshots/patient-invoices.png)
+
+View invoice amounts and offline payment status.
+
+### Doctor workspace
+
+![Doctor overview](docs/screenshots/doctor-dashboard.png)
+
+Review assigned visits and workspace activity.
+
+![Doctor appointments](docs/screenshots/doctor-appointments.png)
+
+Manage assigned appointment statuses.
+
+![Doctor availability](docs/screenshots/doctor-availability.png)
+
+Create and manage available time slots.
+
+![Doctor medical records](docs/screenshots/doctor-medical-records.png)
+
+Create and update visit records.
+
+### Administrator workspace
 
 ### Admin Overview
 

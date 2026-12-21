@@ -3,11 +3,13 @@ package com.hospital.management;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.annotation.Order;
+import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /** Existing doctors require an explicit approval after the approval workflow is introduced. */
 @Component
+@Profile("!safe-startup")
 @Order(2)
 class DoctorApprovalMigration implements ApplicationRunner {
     private final JdbcTemplate jdbc;

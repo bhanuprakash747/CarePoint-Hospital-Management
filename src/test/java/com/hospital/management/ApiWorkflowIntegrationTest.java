@@ -184,6 +184,131 @@ class ApiWorkflowIntegrationTest {
 
     @Test
     @Transactional
+    void isolatedAppointmentLifecycle() throws Exception {
+        String admin = login("admin@example.test", "Integration-Only-Admin-2026!");
+        String patient = register("lifecycle-patient@example.test", "PATIENT", "PatientPass9!", "Lifecycle Patient");
+        mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(java.util.Map.of("name", "Lifecycle Doctor", "email", "lifecycle-doctor@example.test",
+                        "password", "DoctorPass9!", "role", "DOCTOR", "specialization", "General",
+                        "department", "General", "licenseNumber", "LIFECYCLE-001"))))
+                .andExpect(status().isOk());
+        JsonNode pending = body(mvc.perform(get("/api/admin/doctors/pending").header("Authorization", bearer(admin)))
+                .andExpect(status().isOk()).andReturn());
+        long doctorId = -1;
+        for (JsonNode application : pending) {
+            if (application.path("email").asText().equals("lifecycle-doctor@example.test")) doctorId = application.path("id").asLong();
+        }
+        assertTrue(doctorId > 0);
+        mvc.perform(patch("/api/admin/doctors/{id}/approval", doctorId).header("Authorization", bearer(admin))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"APPROVED\"}"))
+                .andExpect(status().isOk());
+        String doctor = login("lifecycle-doctor@example.test", "DoctorPass9!");
+        String patientLogin = login("lifecycle-patient@example.test", "PatientPass9!");
+        assertFalse(patientLogin.isBlank());
+        LocalDateTime start = LocalDateTime.now().plusDays(10).withSecond(0).withNano(0);
+        JsonNode slot = body(mvc.perform(post("/api/doctors/me/availability").header("Authorization", bearer(doctor))
+                .contentType(MediaType.APPLICATION_JSON).content(slotTimes(start, start.plusMinutes(30))))
+                .andExpect(status().isOk()).andReturn());
+        JsonNode doctors = body(mvc.perform(get("/api/doctors").header("Authorization", bearer(patient)))
+                .andExpect(status().isOk()).andReturn());
+        boolean listed = false;
+        for (JsonNode item : doctors) if (item.path("id").asLong() == doctorId) listed = true;
+        assertTrue(listed);
+        assertEquals(slot.path("id").asLong(), body(mvc.perform(get("/api/doctors/{id}/availability", doctorId)
+                .header("Authorization", bearer(patient))).andExpect(status().isOk()).andReturn()).get(0).path("id").asLong());
+        String booking = json.writeValueAsString(java.util.Map.of("doctorId", doctorId, "availabilitySlotId", slot.path("id").asLong(),
+                "appointmentTime", start.toString(), "reason", "Synthetic visit"));
+        JsonNode first = body(mvc.perform(post("/api/appointments").header("Authorization", bearer(patient))
+                .contentType(MediaType.APPLICATION_JSON).content(booking)).andExpect(status().isOk()).andReturn());
+        mvc.perform(post("/api/appointments").header("Authorization", bearer(patient))
+                .contentType(MediaType.APPLICATION_JSON).content(booking)).andExpect(status().isConflict());
+        mvc.perform(patch("/api/appointments/{id}/status?status=CANCELLED", first.path("id").asLong())
+                .header("Authorization", bearer(patient))).andExpect(status().isOk());
+        assertEquals(1, body(mvc.perform(get("/api/doctors/{id}/availability", doctorId)
+                .header("Authorization", bearer(patient))).andExpect(status().isOk()).andReturn()).size());
+        long appointmentId = body(mvc.perform(post("/api/appointments").header("Authorization", bearer(patient))
+                .contentType(MediaType.APPLICATION_JSON).content(booking)).andExpect(status().isOk()).andReturn()).path("id").asLong();
+        mvc.perform(patch("/api/appointments/{id}/status?status=CONFIRMED", appointmentId)
+                .header("Authorization", bearer(doctor))).andExpect(status().isOk());
+        mvc.perform(patch("/api/appointments/{id}/status?status=COMPLETED", appointmentId)
+                .header("Authorization", bearer(doctor))).andExpect(status().isOk());
+        mvc.perform(post("/api/records").header("Authorization", bearer(doctor)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(java.util.Map.of("appointmentId", appointmentId, "diagnosis", "Synthetic diagnosis",
+                        "prescription", "Synthetic prescription")))).andExpect(status().isOk());
+        JsonNode invoice = body(mvc.perform(post("/api/invoices").header("Authorization", bearer(admin)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(java.util.Map.of("appointmentId", appointmentId, "amount", 100,
+                        "description", "Synthetic invoice")))).andExpect(status().isOk()).andReturn());
+        assertEquals(1, body(mvc.perform(get("/api/records").header("Authorization", bearer(patient)))
+                .andExpect(status().isOk()).andReturn()).size());
+        assertEquals(1, body(mvc.perform(get("/api/invoices").header("Authorization", bearer(patient)))
+                .andExpect(status().isOk()).andReturn()).size());
+        assertFalse(invoice.path("paid").asBoolean());
+        mvc.perform(patch("/api/invoices/{id}/mark-paid", invoice.path("id").asLong())
+                .header("Authorization", bearer(patient))).andExpect(status().isForbidden());
+        mvc.perform(patch("/api/invoices/{id}/mark-paid", invoice.path("id").asLong())
+                .header("Authorization", bearer(doctor))).andExpect(status().isForbidden());
+        JsonNode paid = body(mvc.perform(patch("/api/invoices/{id}/mark-paid", invoice.path("id").asLong())
+                .header("Authorization", bearer(admin))).andExpect(status().isOk()).andReturn());
+        assertTrue(paid.path("paid").asBoolean());
+        mvc.perform(patch("/api/invoices/{id}/mark-paid", invoice.path("id").asLong())
+                .header("Authorization", bearer(admin))).andExpect(status().isConflict());
+        assertTrue(body(mvc.perform(get("/api/invoices").header("Authorization", bearer(patient)))
+                .andExpect(status().isOk()).andReturn()).get(0).path("paid").asBoolean());
+    }
+
+    @Test
+    @Transactional
+    void availabilityRejectsInvalidTimesAndOverlapsWithClearMessages() throws Exception {
+        String admin = login("admin@example.test", "Integration-Only-Admin-2026!");
+        mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(java.util.Map.of("name", "Availability Doctor", "email", "availability-doctor@example.test",
+                        "password", "DoctorPass9!", "role", "DOCTOR", "specialization", "General",
+                        "department", "General", "licenseNumber", "AVAILABILITY-001"))))
+                .andExpect(status().isOk());
+        JsonNode pending = body(mvc.perform(get("/api/admin/doctors/pending").header("Authorization", bearer(admin)))
+                .andExpect(status().isOk()).andReturn());
+        long doctorId = -1;
+        for (JsonNode application : pending) {
+            if (application.path("email").asText().equals("availability-doctor@example.test")) doctorId = application.path("id").asLong();
+        }
+        assertTrue(doctorId > 0);
+        mvc.perform(patch("/api/admin/doctors/{id}/approval", doctorId).header("Authorization", bearer(admin))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"APPROVED\"}"))
+                .andExpect(status().isOk());
+        String doctor = login("availability-doctor@example.test", "DoctorPass9!");
+        LocalDateTime start = LocalDateTime.now().plusDays(7).withSecond(0).withNano(0);
+        String[][] invalid = {
+                {"{}", "Start and end times are required."},
+                {json.writeValueAsString(java.util.Map.of("startTime", start.toString())), "Start and end times are required."},
+                {json.writeValueAsString(java.util.Map.of("startTime", "not-a-date", "endTime", start.toString())), "Enter valid start and end date and time values."},
+                {slotTimes(start.minusDays(10), start.minusDays(10).plusMinutes(30)), "Start time must be in the future."},
+                {slotTimes(start, start), "End time must be after start time."},
+                {slotTimes(start, start.minusMinutes(1)), "End time must be after start time."}
+        };
+        for (String[] example : invalid) {
+            JsonNode response = body(mvc.perform(post("/api/doctors/me/availability").header("Authorization", bearer(doctor))
+                    .contentType(MediaType.APPLICATION_JSON).content(example[0])).andExpect(status().isBadRequest()).andReturn());
+            assertEquals(example[1], response.path("message").asText());
+        }
+        JsonNode slot = body(mvc.perform(post("/api/doctors/me/availability").header("Authorization", bearer(doctor))
+                .contentType(MediaType.APPLICATION_JSON).content(slotTimes(start, start.plusMinutes(30))))
+                .andExpect(status().isOk()).andReturn());
+        JsonNode overlap = body(mvc.perform(post("/api/doctors/me/availability").header("Authorization", bearer(doctor))
+                .contentType(MediaType.APPLICATION_JSON).content(slotTimes(start.plusMinutes(10), start.plusMinutes(40))))
+                .andExpect(status().isConflict()).andReturn());
+        assertEquals("This time overlaps an existing availability slot.", overlap.path("message").asText());
+        JsonNode update = body(mvc.perform(put("/api/doctors/me/availability/{id}", slot.path("id").asLong())
+                .header("Authorization", bearer(doctor)).contentType(MediaType.APPLICATION_JSON).content(slotTimes(start, start)))
+                .andExpect(status().isBadRequest()).andReturn());
+        assertEquals("End time must be after start time.", update.path("message").asText());
+    }
+
+    private String slotTimes(LocalDateTime start, LocalDateTime end) throws Exception {
+        return json.writeValueAsString(java.util.Map.of("startTime", start.toString(), "endTime", end.toString()));
+    }
+
+    @Test
+    @Transactional
     void bookedAppointmentCanBeCompletedDirectlyAndInvoiced() throws Exception {
         String patient = register("direct-patient@example.test", "PATIENT", "PatientPass9!", "Direct Patient");
         String admin = login("admin@example.test", "Integration-Only-Admin-2026!");

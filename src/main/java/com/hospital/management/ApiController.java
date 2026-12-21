@@ -3,7 +3,11 @@ package com.hospital.management;
 import jakarta.validation.Valid;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.security.core.Authentication;
@@ -94,18 +98,44 @@ class ApiController {
     }
 
     private void validateSlotTime(LocalDateTime start, LocalDateTime end) {
-        if (start == null || end == null || !end.isAfter(start)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Availability end time must follow its start time");
+        if (start == null || end == null) {
+            throw new AvailabilityProblem(HttpStatus.BAD_REQUEST, "Start and end times are required.");
+        }
+        if (!end.isAfter(start)) {
+            throw new AvailabilityProblem(HttpStatus.BAD_REQUEST, "End time must be after start time.");
         }
         if (!start.isAfter(LocalDateTime.now())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Availability must start in the future");
+            throw new AvailabilityProblem(HttpStatus.BAD_REQUEST, "Start time must be in the future.");
         }
     }
 
     private void validateNoOverlap(Long doctorId, LocalDateTime start, LocalDateTime end, Long excludedSlotId) {
         if (!availability.findOverlaps(doctorId, start, end, excludedSlotId).isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Availability slots cannot overlap");
+            throw new AvailabilityProblem(HttpStatus.CONFLICT, "This time overlaps an existing availability slot.");
         }
+    }
+
+    private static class AvailabilityProblem extends RuntimeException {
+        final HttpStatus status;
+        AvailabilityProblem(HttpStatus status, String message) { super(message); this.status = status; }
+    }
+
+    @ExceptionHandler(AvailabilityProblem.class)
+    ResponseEntity<Map<String, String>> availabilityProblem(AvailabilityProblem problem) {
+        return ResponseEntity.status(problem.status).body(Map.of("message", problem.getMessage()));
+    }
+
+    @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class})
+    ResponseEntity<Map<String, String>> availabilityRequestError(Exception error, HttpServletRequest request)
+            throws Exception {
+        String path = request.getRequestURI().substring(request.getContextPath().length());
+        boolean availabilityRequest = ("POST".equals(request.getMethod()) && path.equals("/api/doctors/me/availability"))
+                || ("PUT".equals(request.getMethod()) && path.matches("/api/doctors/me/availability/[^/]+"));
+        if (!availabilityRequest) throw error;
+        String message = error instanceof MethodArgumentNotValidException
+                ? "Start and end times are required."
+                : "Enter valid start and end date and time values.";
+        return ResponseEntity.badRequest().body(Map.of("message", message));
     }
 
     @GetMapping("/health")
@@ -206,7 +236,7 @@ class ApiController {
             return availabilityView(availability.saveAndFlush(
                     new DoctorAvailabilitySlot(doctor, request.startTime(), request.endTime())));
         } catch (DataIntegrityViolationException duplicate) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Availability slot already exists", duplicate);
+            throw new AvailabilityProblem(HttpStatus.CONFLICT, "This availability slot already exists.");
         }
     }
 
@@ -229,7 +259,7 @@ class ApiController {
         try {
             return availabilityView(availability.saveAndFlush(slot));
         } catch (DataIntegrityViolationException duplicate) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Availability slot already exists", duplicate);
+            throw new AvailabilityProblem(HttpStatus.CONFLICT, "This availability slot already exists.");
         }
     }
 
@@ -430,6 +460,19 @@ class ApiController {
             found = invoices.findAll();
         }
         return found.stream().map(this::invoiceView).toList();
+    }
+
+    @PatchMapping("/invoices/{id}/mark-paid")
+    @Transactional
+    InvoiceResponse markInvoicePaid(@PathVariable Long id, Authentication authentication) {
+        requireRole(authentication, Role.ADMIN);
+        int updated = invoices.markPaidIfPending(id);
+        Invoice invoice = invoices.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Invoice not found"));
+        if (updated == 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Invoice is already marked as paid");
+        }
+        return invoiceView(invoice);
     }
 
     @GetMapping("/admin/users")

@@ -1,0 +1,12 @@
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    generate-ddl: false
+  sql:
+    init:
+      mode: never
+  flyway:
+    enabled: false
+  liquibase:
+    enabled: false

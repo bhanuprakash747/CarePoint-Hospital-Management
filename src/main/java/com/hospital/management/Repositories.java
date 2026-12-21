@@ -3,6 +3,7 @@ package com.hospital.management;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -66,4 +67,8 @@ interface MedicalRecordAuditRepository extends JpaRepository<MedicalRecordAudit,
 interface InvoiceRepository extends JpaRepository<Invoice, Long> {
     List<Invoice> findByAppointmentPatientIdOrderByCreatedAtDesc(Long id);
     boolean existsByAppointmentId(Long appointmentId);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update Invoice i set i.paid = true where i.id = :id and i.paid = false")
+    int markPaidIfPending(@Param("id") Long id);
 }

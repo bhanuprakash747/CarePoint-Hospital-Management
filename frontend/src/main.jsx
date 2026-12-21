@@ -6,17 +6,24 @@ import './layout.css';
 
 export async function api(path, options = {}) {
   const token = localStorage.getItem('token');
-  const response = await fetch(`/api${path}`, {
+  let response;
+  try { response = await fetch(`/api${path}`, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...options.headers,
     },
-  });
+  }); } catch {
+    throw new Error('Cannot connect to CarePoint. Check that the backend is running and try again.');
+  }
   if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(body.message || `Request failed (${response.status})`);
+    const body = await response.json().catch(() => null);
+    if ([502, 503, 504].includes(response.status) || (response.status === 500 && !body)) {
+      throw new Error('Cannot connect to CarePoint. Check that the backend is running and try again.');
+    }
+    if (response.status >= 500) throw new Error('CarePoint could not complete the request. Please try again.');
+    throw new Error(body?.message || `Request failed (${response.status})`);
   }
   return response.status === 204 ? null : response.json();
 }
@@ -34,36 +41,39 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const loadRequest = useRef(0);
 
   async function load() {
     if (!user) return;
+    const request = ++loadRequest.current;
     setError('');
     setLoading(true);
     try {
-      if (user.role === 'ADMIN') {
-        const [stats, users, appointments, records, invoices, pendingDoctors] = await Promise.all([
-          api('/admin/dashboard'), api('/admin/users'), api('/appointments'), api('/records'),
-          api('/invoices'), api('/admin/doctors/pending'),
-        ]);
-        setData({ stats, users, appointments, records, invoices, pendingDoctors });
-      } else if (user.role === 'DOCTOR') {
-        const [appointments, records] = await Promise.all([api('/appointments'), api('/records')]);
-        setData({ appointments, records });
-      } else {
-        const [appointments, records, invoices, doctors] = await Promise.all([
-          api('/appointments'), api('/records'), api('/invoices'), api('/doctors'),
-        ]);
-        setData({ appointments, records, invoices, doctors });
-      }
+      const common = [['appointments', '/appointments'], ['records', '/records']];
+      const requests = user.role === 'ADMIN'
+        ? [['stats', '/admin/dashboard'], ['users', '/admin/users'], ...common,
+          ['invoices', '/invoices'], ['pendingDoctors', '/admin/doctors/pending']]
+        : user.role === 'DOCTOR' ? common : [...common, ['invoices', '/invoices'], ['doctors', '/doctors']];
+      const results = await Promise.allSettled(requests.map(([, path]) => api(path)));
+      if (request !== loadRequest.current) return;
+      const updates = {};
+      const failures = [];
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') updates[requests[index][0]] = result.value;
+        else failures.push(result.reason.message);
+      });
+      setData(previous => ({ ...previous, ...updates }));
+      if (failures.length) setError([...new Set(failures)].join(' '));
       setLoaded(true);
     } catch (loadError) {
       setError(loadError.message);
-    } finally { setLoading(false); }
+    } finally { if (request === loadRequest.current) setLoading(false); }
   }
 
   useEffect(() => { load(); }, [user]);
 
   function logout() {
+    ++loadRequest.current;
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     setUser(null);
@@ -108,7 +118,9 @@ export function App() {
           </div>
           <button type="button" className="btn btn-light rounded-pill" onClick={load} disabled={loading}>{loading ? 'Refreshing…' : '↻  Refresh'}</button>
         </header>
-        {error && <div className="alert alert-danger" role="alert">{error}</div>}
+        {error && <div className="alert alert-danger" role="alert">{error}{' '}
+          <button type="button" className="btn btn-sm btn-outline-danger" onClick={load} disabled={loading}>Retry workspace</button>
+        </div>}
         {!loaded && loading && <div className="content-card" role="status">Loading workspace…</div>}
         {loaded && (tab === 'Overview'
           ? <Overview user={user} data={data} setTab={setTab} />
@@ -249,6 +261,7 @@ function Section({ tab, user, data, refresh, setError, busy, setBusy }) {
       <UserTable users={list || []} />
       <AddDoctorForm refresh={refresh} setError={setError} busy={busy} setBusy={setBusy} />
     </>}
+    {user.role === 'ADMIN' && tab === 'Billing' && <BillingTotals invoices={list || []} />}
     {list?.length > 0 && ['My Appointments', 'Appointments', 'Medical Records', 'Billing'].includes(tab) && <DataTable tab={tab} user={user} rows={list} refresh={refresh} setError={setError} />}
     {list?.length === 0 && !['Find Doctors', 'Availability', 'Doctor Applications'].includes(tab) && <div className="empty-state"><div aria-hidden="true">✧</div><b>Nothing to show yet</b><p>New items will appear here when they’re available.</p></div>}
     {user.role === 'PATIENT' && tab === 'Find Doctors' && <div className="booking-box" id="book-form"><span className="eyebrow">SCHEDULE A VISIT</span><h4>Book an appointment</h4><BookingForm doctors={list || []} refresh={refresh} setError={setError} busy={busy} setBusy={setBusy} /></div>}
@@ -296,17 +309,22 @@ export function BookingForm({ doctors, refresh = () => {}, setError = () => {}, 
   const [doctorId, setDoctorId] = useState('');
   const [slots, setSlots] = useState([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
+  const [slotError, setSlotError] = useState('');
   const slotRequest = useRef(0);
 
-  async function chooseDoctor(event) {
-    const id = event.target.value;
+  async function loadSlots(id) {
     const request = ++slotRequest.current;
-    setDoctorId(id); setSlots([]);
+    setSlots([]); setSlotError('');
     if (!id) { setLoadingSlots(false); return; }
     setLoadingSlots(true);
     try { const result = await api(`/doctors/${id}/availability`); if (request === slotRequest.current) setSlots(result); }
-    catch (error) { if (request === slotRequest.current) setError(error.message); }
+    catch (error) { if (request === slotRequest.current) setSlotError(error.message); }
     finally { if (request === slotRequest.current) setLoadingSlots(false); }
+  }
+
+  function chooseDoctor(event) {
+    const id = event.target.value;
+    setDoctorId(id); loadSlots(id);
   }
 
   async function submit(event) {
@@ -326,39 +344,68 @@ export function BookingForm({ doctors, refresh = () => {}, setError = () => {}, 
 
   return <form className="row g-2" onSubmit={submit}>
     <div className="col-md-4"><label className="form-label w-100">Doctor<select name="doctorId" aria-label="Select doctor" className="form-select mt-1" value={doctorId} onChange={chooseDoctor} required><option value="">Select doctor</option>{doctors.map((doctor) => <option key={doctor.id} value={doctor.id}>Dr. {doctor.name} · {doctor.specialization || 'General'}</option>)}</select></label></div>
-    <div className="col-md-4"><label className="form-label w-100">Available time slot<select name="availabilitySlotId" aria-label="Available time slot" className="form-select mt-1" required disabled={!doctorId || loadingSlots || !slots.length}><option value="">{loadingSlots ? 'Loading slots…' : doctorId && !slots.length ? 'No available slots' : 'Select available time'}</option>{slots.map((slot) => <option key={slot.id} value={slot.id}>{new Date(slot.startTime).toLocaleString()} – {new Date(slot.endTime).toLocaleTimeString()}</option>)}</select></label></div>
+    <div className="col-md-4"><label className="form-label w-100">Available time slot<select name="availabilitySlotId" aria-label="Available time slot" className="form-select mt-1" required disabled={!doctorId || loadingSlots || !slots.length}><option value="">{loadingSlots ? 'Loading slots…' : slotError ? 'Unable to load slots' : doctorId && !slots.length ? 'No available slots' : 'Select available time'}</option>{slots.map((slot) => <option key={slot.id} value={slot.id}>{new Date(slot.startTime).toLocaleString()} – {new Date(slot.endTime).toLocaleTimeString()}</option>)}</select></label>
+      {slotError && <div role="alert" className="text-danger small">{slotError}{' '}<button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => loadSlots(doctorId)}>Retry slots</button></div>}
+    </div>
     <div className="col-md-4"><label className="form-label w-100">Reason for visit<input className="form-control mt-1" name="reason" placeholder="Reason for visit" required /></label></div>
     <div className="col-12"><button disabled={busy || !doctors.length || !slots.length} className="btn btn-primary">{busy ? 'Booking…' : 'Confirm appointment'}</button></div>
   </form>;
 }
 
-function AvailabilityManager({ setError }) {
+export function AvailabilityManager({ setError = () => {} }) {
   const [slots, setSlots] = useState([]);
   const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [startValue, setStartValue] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [formError, setFormError] = useState('');
+  const submitting = useRef(false);
   async function refresh() { try { setSlots(await api('/doctors/me/availability')); } catch (error) { setError(error.message); } }
   useEffect(() => { refresh(); }, []);
   async function submit(event) {
-    event.preventDefault(); const form = event.currentTarget; setBusy(true);
+    event.preventDefault();
+    if (submitting.current) return;
+    const form = event.currentTarget;
     const values = Object.fromEntries(new FormData(form));
+    const errors = {};
+    const start = new Date(values.startTime).getTime();
+    const end = new Date(values.endTime).getTime();
+    if (!values.startTime || !Number.isFinite(start)) errors.startTime = 'Enter a valid start time.';
+    else if (start <= Date.now()) errors.startTime = 'Start time must be in the future.';
+    if (!values.endTime || !Number.isFinite(end)) errors.endTime = 'Enter a valid end time.';
+    else if (Number.isFinite(start) && end <= start) errors.endTime = 'End time must be after start time.';
+    setFieldErrors(errors); setFormError(''); setError('');
+    if (Object.keys(errors).length) return;
+    submitting.current = true; setBusy(true);
     const payload = { startTime: toLocalDateTime(values.startTime), endTime: toLocalDateTime(values.endTime) };
     try {
       await api(editing ? `/doctors/me/availability/${editing.id}` : '/doctors/me/availability', { method: editing ? 'PUT' : 'POST', body: JSON.stringify(payload) });
-      setEditing(null); form.reset(); await refresh();
-    } catch (error) { setError(error.message); }
-    finally { setBusy(false); }
+      setEditing(null); setStartValue(''); form.reset(); await refresh();
+    } catch (error) { setFormError(error.message); }
+    finally { submitting.current = false; setBusy(false); }
   }
+  function edit(slot) {
+    setEditing(slot); setStartValue(toDateTimeLocal(slot?.startTime));
+    setFieldErrors({}); setFormError('');
+  }
+  const minimumStart = localInputTime(new Date((Math.floor(Date.now() / 60000) + 1) * 60000));
+  const nextAfterStart = startValue ? localInputTime(new Date(new Date(startValue).getTime() + 60000)) : '';
+  const minimumEnd = nextAfterStart && nextAfterStart > minimumStart ? nextAfterStart : minimumStart;
   async function remove(slot) {
     try { await api(`/doctors/me/availability/${slot.id}`, { method: 'DELETE' }); await refresh(); }
     catch (error) { setError(error.message); }
   }
   return <>
-    <div className="booking-box"><h4>{editing ? 'Update available time' : 'Add available time'}</h4><form key={editing?.id ?? 'new'} className="row g-2" onSubmit={submit}>
-      <div className="col-md-4"><label className="form-label" htmlFor="slot-start">Start</label><input id="slot-start" name="startTime" type="datetime-local" className="form-control" required defaultValue={editing ? toDateTimeLocal(editing.startTime) : ''} /></div>
-      <div className="col-md-4"><label className="form-label" htmlFor="slot-end">End</label><input id="slot-end" name="endTime" type="datetime-local" className="form-control" required defaultValue={editing ? toDateTimeLocal(editing.endTime) : ''} /></div>
-      <div className="col-md-4 d-flex align-items-end gap-2"><button className="btn btn-primary" disabled={busy}>{editing ? 'Save changes' : 'Add slot'}</button>{editing && <button type="button" className="btn btn-light" onClick={() => setEditing(null)}>Cancel edit</button>}</div>
+    <div className="booking-box"><h4>{editing ? 'Update available time' : 'Add available time'}</h4>
+      {formError && <div className="alert alert-danger" role="alert">{formError}</div>}
+      <form key={editing?.id ?? 'new'} className="row g-2" onSubmit={submit} noValidate>
+      <div className="col-md-4"><label className="form-label" htmlFor="slot-start">Start</label><input id="slot-start" name="startTime" type="datetime-local" className={`form-control ${fieldErrors.startTime ? 'is-invalid' : ''}`} required min={minimumStart} defaultValue={editing ? toDateTimeLocal(editing.startTime) : ''} onChange={event => setStartValue(event.target.value)} aria-invalid={!!fieldErrors.startTime} aria-describedby={fieldErrors.startTime ? 'slot-start-error' : undefined} />
+        {fieldErrors.startTime && <div id="slot-start-error" className="invalid-feedback" role="alert">{fieldErrors.startTime}</div>}</div>
+      <div className="col-md-4"><label className="form-label" htmlFor="slot-end">End</label><input id="slot-end" name="endTime" type="datetime-local" className={`form-control ${fieldErrors.endTime ? 'is-invalid' : ''}`} required min={minimumEnd} defaultValue={editing ? toDateTimeLocal(editing.endTime) : ''} aria-invalid={!!fieldErrors.endTime} aria-describedby={fieldErrors.endTime ? 'slot-end-error' : undefined} />
+        {fieldErrors.endTime && <div id="slot-end-error" className="invalid-feedback" role="alert">{fieldErrors.endTime}</div>}</div>
+      <div className="col-md-4 d-flex align-items-end gap-2"><button className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : editing ? 'Save changes' : 'Add slot'}</button>{editing && <button type="button" className="btn btn-light" disabled={busy} onClick={() => edit(null)}>Cancel edit</button>}</div>
     </form></div>
-    {slots.length ? <div className="table-responsive mt-3"><table className="table"><thead><tr><th scope="col">Start</th><th scope="col">End</th><th scope="col">Actions</th></tr></thead><tbody>{slots.map((slot) => <tr key={slot.id}><td>{new Date(slot.startTime).toLocaleString()}</td><td>{new Date(slot.endTime).toLocaleString()}</td><td className="d-flex gap-2"><button className="btn btn-sm btn-outline-primary" onClick={() => setEditing(slot)}>Edit</button><button className="btn btn-sm btn-outline-danger" onClick={() => remove(slot)}>Remove</button></td></tr>)}</tbody></table></div> : <div className="empty-state"><b>No availability slots yet</b><p>Future open slots will appear here.</p></div>}
+    {slots.length ? <div className="table-responsive mt-3"><table className="table"><thead><tr><th scope="col">Start</th><th scope="col">End</th><th scope="col">Actions</th></tr></thead><tbody>{slots.map((slot) => <tr key={slot.id}><td>{new Date(slot.startTime).toLocaleString()}</td><td>{new Date(slot.endTime).toLocaleString()}</td><td className="d-flex gap-2"><button className="btn btn-sm btn-outline-primary" disabled={busy} onClick={() => edit(slot)}>Edit</button><button className="btn btn-sm btn-outline-danger" disabled={busy} onClick={() => remove(slot)}>Remove</button></td></tr>)}</tbody></table></div> : <div className="empty-state"><b>No availability slots yet</b><p>Future open slots will appear here.</p></div>}
   </>;
 }
 
@@ -370,8 +417,48 @@ function DataTable({ tab, user, rows, refresh, setError }) {
   </tr></thead><tbody>{rows.map((item) => <tr key={item.id}>
     {tab.includes('Appointment') ? <><td>{new Date(item.appointmentTime).toLocaleString()}</td><td>{item.patient?.name}</td><td>{item.doctor?.name}</td><td>{item.reason}</td><td><span className={`status ${item.status?.toLowerCase()}`}>{item.status}</span></td><td><AppointmentActions appointment={item} user={user} refresh={refresh} setError={setError} /></td></>
       : tab === 'Medical Records' ? <><td>{new Date(item.createdAt).toLocaleDateString()}</td><td>{item.patient?.name}</td><td>{item.doctor?.name}</td><td>{item.diagnosis}</td><td>{item.prescription}</td><td>{(user.role === 'DOCTOR' || user.role === 'ADMIN') && <RecordEditor record={item} refresh={refresh} setError={setError} />}</td></>
-        : <><td>INV-{item.id}</td><td>{item.appointment?.patient?.name}</td><td>₹{Number(item.amount).toLocaleString()}</td><td><span className="status">{item.paid ? 'PAID' : 'DUE'}</span><small className="d-block text-muted">No online payment</small></td></>}
+        : <><td>INV-{item.id}</td><td>{item.appointment?.patient?.name}</td><td>{formatRupees(Math.round(Number(item.amount) * 100))}</td><td><InvoicePayment invoice={item} admin={user.role === 'ADMIN'} refresh={refresh} setError={setError} /></td></>}
   </tr>)}</tbody></table></div>;
+}
+
+function formatRupees(paise) {
+  return (paise / 100).toLocaleString('en-IN', { style: 'currency', currency: 'INR' });
+}
+
+export function BillingTotals({ invoices }) {
+  const totals = invoices.reduce((sum, invoice) => {
+    const amount = Math.round(Number(invoice.amount) * 100);
+    sum.billed += amount;
+    if (invoice.paid) sum.paid += amount;
+    else sum.outstanding += amount;
+    return sum;
+  }, { billed: 0, paid: 0, outstanding: 0 });
+  return <div className="row g-2 mb-3" aria-label="Billing totals">
+    {[['Total billed', totals.billed], ['Paid', totals.paid], ['Outstanding', totals.outstanding]].map(([label, amount]) =>
+      <div className="col-sm-4" key={label}><div className="border rounded p-3"><small className="text-muted">{label}</small><div className="fw-semibold">{formatRupees(amount)}</div></div></div>)}
+  </div>;
+}
+
+function InvoicePayment({ invoice, admin, refresh, setError }) {
+  const [paid, setPaid] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+  const isPaid = invoice.paid || paid;
+  async function markPaid() {
+    if (submitting.current || isPaid) return;
+    if (!window.confirm(`Confirm receipt of the offline payment for invoice INV-${invoice.id}?`)) return;
+    submitting.current = true; setBusy(true);
+    try {
+      await api(`/invoices/${invoice.id}/mark-paid`, { method: 'PATCH' });
+      setPaid(true); await refresh();
+    } catch (error) { setError(error.message); }
+    finally { submitting.current = false; setBusy(false); }
+  }
+  return <div className="d-flex flex-wrap align-items-center gap-2">
+    <span className={`payment-status ${isPaid ? 'payment-paid' : 'payment-pending'}`}>{isPaid ? 'Paid' : 'Pending'}</span>
+    {admin && !isPaid && <button type="button" className="btn btn-sm btn-outline-primary" disabled={busy} onClick={markPaid}>
+      {busy ? 'Saving…' : 'Mark as Paid'}</button>}
+  </div>;
 }
 
 function AppointmentActions({ appointment, user, refresh, setError }) {
@@ -427,6 +514,11 @@ function InvoiceForm({ appointments, refresh, setError, busy, setBusy }) {
 
 function toLocalDateTime(value) { return value.length === 16 ? `${value}:00` : value; }
 function toDateTimeLocal(value) { return value ? value.slice(0, 16) : ''; }
+function localInputTime(date) {
+  if (!Number.isFinite(date.getTime())) return '';
+  const pad = number => String(number).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 if (typeof document !== 'undefined' && document.getElementById('root')) {
   createRoot(document.getElementById('root')).render(<App />);

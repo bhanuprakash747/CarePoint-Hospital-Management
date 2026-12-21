@@ -3,6 +3,7 @@ package com.hospital.management;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.annotation.Order;
+import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.core.env.Environment;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -12,6 +13,7 @@ import java.util.Locale;
 
 /** Creates one first administrator only when no administrator exists and both bootstrap variables are supplied. */
 @Component
+@Profile("!safe-startup")
 @Order(3)
 class AdminBootstrapRunner implements ApplicationRunner {
     private final Environment environment;
