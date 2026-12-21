@@ -9,6 +9,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ApiWorkflowIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
+    @Autowired AppointmentRepository appointmentRepository;
 
     @Test void registrationApprovalAvailabilityBookingRecordsInvoicesAndPrivacy() throws Exception {
         mvc.perform(get("/api/auth/me").header("Authorization", "Bearer not-a-valid-jwt"))
@@ -105,9 +107,19 @@ class ApiWorkflowIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content(booking)).andExpect(status().isConflict());
         mvc.perform(patch("/api/appointments/{id}/status?status=CANCELLED", appointment.get("id").asLong())
                 .header("Authorization", bearer(patient))).andExpect(status().isOk());
+        long cancelledId = appointment.get("id").asLong();
+        mvc.perform(patch("/api/appointments/{id}/status?status=CANCELLED", cancelledId)
+                .header("Authorization", bearer(patient))).andExpect(status().isOk());
+        assertRejectedTransition(cancelledId, AppointmentStatus.CONFIRMED, admin, AppointmentStatus.CANCELLED, null);
+        assertRejectedTransition(cancelledId, AppointmentStatus.BOOKED, admin, AppointmentStatus.CANCELLED, null);
+        assertRejectedTransition(cancelledId, AppointmentStatus.COMPLETED, admin, AppointmentStatus.CANCELLED, null);
+        Appointment cancelled = appointmentRepository.findById(cancelledId).orElseThrow();
+        assertEquals(AppointmentStatus.CANCELLED, cancelled.status);
+        assertNull(cancelled.availabilitySlot);
         JsonNode availableAgain = body(mvc.perform(get("/api/doctors/{id}/availability", doctorId)
                 .header("Authorization", bearer(otherPatient))).andExpect(status().isOk()).andReturn());
         assertEquals(1, availableAgain.size());
+        assertEquals(slot.get("id").asLong(), availableAgain.get(0).get("id").asLong());
         JsonNode temporaryBooking = body(mvc.perform(post("/api/appointments").header("Authorization", bearer(otherPatient))
                 .contentType(MediaType.APPLICATION_JSON).content(booking)).andExpect(status().isOk()).andReturn());
         mvc.perform(patch("/api/appointments/{id}/status?status=CANCELLED", temporaryBooking.get("id").asLong())
@@ -125,10 +137,22 @@ class ApiWorkflowIntegrationTest {
                 .andExpect(status().isConflict());
         mvc.perform(patch("/api/appointments/{id}/status?status=CONFIRMED", appointmentId)
                 .header("Authorization", bearer(doctor))).andExpect(status().isOk());
+        assertRejectedTransition(appointmentId, AppointmentStatus.BOOKED, admin,
+                AppointmentStatus.CONFIRMED, slot.get("id").asLong());
+        assertEquals(AppointmentStatus.CONFIRMED, appointmentRepository.findById(appointmentId).orElseThrow().status);
         mvc.perform(patch("/api/appointments/{id}/status?status=COMPLETED", appointmentId)
                 .header("Authorization", bearer(patient))).andExpect(status().isForbidden());
         mvc.perform(patch("/api/appointments/{id}/status?status=COMPLETED", appointmentId)
                 .header("Authorization", bearer(doctor))).andExpect(status().isOk());
+        assertRejectedTransition(appointmentId, AppointmentStatus.BOOKED, admin,
+                AppointmentStatus.COMPLETED, slot.get("id").asLong());
+        assertRejectedTransition(appointmentId, AppointmentStatus.CANCELLED, admin,
+                AppointmentStatus.COMPLETED, slot.get("id").asLong());
+        assertRejectedTransition(appointmentId, AppointmentStatus.CONFIRMED, admin,
+                AppointmentStatus.COMPLETED, slot.get("id").asLong());
+        mvc.perform(patch("/api/appointments/{id}/status?status=COMPLETED", appointmentId)
+                .header("Authorization", bearer(doctor))).andExpect(status().isOk());
+        assertEquals(AppointmentStatus.COMPLETED, appointmentRepository.findById(appointmentId).orElseThrow().status);
         JsonNode record = body(mvc.perform(post("/api/records").header("Authorization", bearer(doctor))
                 .contentType(MediaType.APPLICATION_JSON).content("{\"appointmentId\":" + appointmentId +
                         ",\"diagnosis\":\"Initial\",\"prescription\":\"Rest\",\"notes\":\"First visit\"}"))
@@ -156,6 +180,57 @@ class ApiWorkflowIntegrationTest {
                 .andExpect(status().isOk()).andReturn()).size());
         assertEquals(1, body(mvc.perform(get("/api/invoices").header("Authorization", bearer(admin)))
                 .andExpect(status().isOk()).andReturn()).size());
+    }
+
+    @Test
+    @Transactional
+    void bookedAppointmentCanBeCompletedDirectlyAndInvoiced() throws Exception {
+        String patient = register("direct-patient@example.test", "PATIENT", "PatientPass9!", "Direct Patient");
+        String admin = login("admin@example.test", "Integration-Only-Admin-2026!");
+        mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(java.util.Map.of("name", "Direct Doctor", "email", "direct-doctor@example.test",
+                        "password", "DoctorPass9!", "role", "DOCTOR", "specialization", "General",
+                        "department", "General", "licenseNumber", "DIRECT-001"))))
+                .andExpect(status().isOk());
+        JsonNode pending = body(mvc.perform(get("/api/admin/doctors/pending").header("Authorization", bearer(admin)))
+                .andExpect(status().isOk()).andReturn());
+        long doctorId = -1;
+        for (JsonNode application : pending) {
+            if (application.path("email").asText().equals("direct-doctor@example.test")) doctorId = application.path("id").asLong();
+        }
+        assertTrue(doctorId > 0);
+        mvc.perform(patch("/api/admin/doctors/{id}/approval", doctorId).header("Authorization", bearer(admin))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"APPROVED\"}"))
+                .andExpect(status().isOk());
+        String doctor = login("direct-doctor@example.test", "DoctorPass9!");
+        LocalDateTime start = LocalDateTime.now().plusDays(5).withSecond(0).withNano(0);
+        JsonNode slot = body(mvc.perform(post("/api/doctors/me/availability").header("Authorization", bearer(doctor))
+                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(java.util.Map.of(
+                        "startTime", start.toString(), "endTime", start.plusMinutes(30).toString()))))
+                .andExpect(status().isOk()).andReturn());
+        JsonNode appointment = body(mvc.perform(post("/api/appointments").header("Authorization", bearer(patient))
+                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(java.util.Map.of(
+                        "doctorId", doctorId, "availabilitySlotId", slot.path("id").asLong(),
+                        "appointmentTime", start.toString(), "reason", "Checkup"))))
+                .andExpect(status().isOk()).andReturn());
+        long appointmentId = appointment.path("id").asLong();
+        mvc.perform(patch("/api/appointments/{id}/status?status=COMPLETED", appointmentId)
+                .header("Authorization", bearer(doctor))).andExpect(status().isOk());
+        Appointment completed = appointmentRepository.findById(appointmentId).orElseThrow();
+        assertEquals(AppointmentStatus.COMPLETED, completed.status);
+        assertEquals(slot.path("id").asLong(), completed.availabilitySlot.id);
+        mvc.perform(post("/api/invoices").header("Authorization", bearer(admin)).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(java.util.Map.of("appointmentId", appointmentId,
+                        "amount", 100, "description", "Consultation")))).andExpect(status().isOk());
+    }
+
+    private void assertRejectedTransition(long id, AppointmentStatus requested, String token,
+                                          AppointmentStatus expected, Long slotId) throws Exception {
+        mvc.perform(patch("/api/appointments/{id}/status", id).param("status", requested.name())
+                .header("Authorization", bearer(token))).andExpect(status().isConflict());
+        Appointment stored = appointmentRepository.findById(id).orElseThrow();
+        assertEquals(expected, stored.status);
+        assertEquals(slotId, stored.availabilitySlot == null ? null : stored.availabilitySlot.id);
     }
 
     private String register(String email, String role, String password, String name) throws Exception {

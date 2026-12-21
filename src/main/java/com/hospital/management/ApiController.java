@@ -295,7 +295,7 @@ class ApiController {
     @Transactional
     AppointmentResponse status(@PathVariable Long id, @RequestParam AppointmentStatus status,
                                Authentication authentication) {
-        Appointment appointment = appointments.findById(id)
+        Appointment appointment = appointments.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         User user = current(authentication);
         if (user.role == Role.DOCTOR) requireApprovedDoctor(user);
@@ -308,6 +308,16 @@ class ApiController {
         }
         if (user.role == Role.DOCTOR && status == AppointmentStatus.BOOKED) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Doctors cannot reset an appointment to BOOKED");
+        }
+        if (appointment.status == status) return appointmentView(appointment);
+        boolean allowed = switch (appointment.status) {
+            case BOOKED -> status == AppointmentStatus.CONFIRMED || status == AppointmentStatus.COMPLETED
+                    || status == AppointmentStatus.CANCELLED;
+            case CONFIRMED -> status == AppointmentStatus.COMPLETED || status == AppointmentStatus.CANCELLED;
+            case COMPLETED, CANCELLED -> false;
+        };
+        if (!allowed) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Appointment status transition is not allowed");
         }
         appointment.status = status;
         if (status == AppointmentStatus.CANCELLED) appointment.availabilitySlot = null;

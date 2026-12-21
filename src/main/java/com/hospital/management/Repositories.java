@@ -23,6 +23,10 @@ interface UserRepository extends JpaRepository<User, Long> {
 }
 
 interface AppointmentRepository extends JpaRepository<Appointment, Long> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from Appointment a where a.id = :id")
+    Optional<Appointment> findByIdForUpdate(@Param("id") Long id);
+
     boolean existsByDoctorIdAndAppointmentTimeAndStatusNot(Long doctorId, LocalDateTime time, AppointmentStatus status);
     boolean existsByAvailabilitySlotIdAndStatusNot(Long availabilitySlotId, AppointmentStatus status);
     List<Appointment> findByPatientIdOrderByAppointmentTimeDesc(Long id);

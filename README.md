@@ -111,6 +111,24 @@ All paths are relative to the backend base URL. Application routes use JSON wher
 
 ## Tests and builds
 
+### Appointment transitions
+
+Appointment status updates lock the appointment row while checking the transition. BOOKED can move to CONFIRMED, COMPLETED or CANCELLED. CONFIRMED can move to COMPLETED or CANCELLED. COMPLETED and CANCELLED are terminal. Repeating the current status returns the existing appointment, subject to the usual role restrictions. Cancellation releases the slot association. The backend workflow tests cover rejected transitions, repeated cancellation and direct completion followed by invoicing.
+
+### Migration testing
+
+The versioned SQL files in `src/main/resources/db/migration` describe the core schema, active appointment uniqueness and doctor approval backfill. Flyway dependencies are **test-scoped**. Normal application startup does not run Flyway and the development datasource and Hibernate settings remain unchanged.
+
+The MySQL integration tests use the separate `carepoint_migration_test` schema and the `migration-test` profile. The fresh-schema and V2-resume tests write migrations and synthetic fixtures and require explicit opt-in. They are not part of ordinary `mvn test`. Do not run them against an existing migrated schema without reviewing their prerequisites. The V3 verification test checks the existing schema and current data read-only. Its private test-account password is supplied through `CAREPOINT_MIGRATION_TEST_PASSWORD` in the test process environment.
+
+To verify an already migrated V3 test database, use PowerShell from the project root.
+
+```powershell
+mvn "-Dtest=CarePointMySqlMigrationVerificationIT" "-Dcarepoint.mysql.verify=true" test
+```
+
+The verification test validates Flyway history and Hibernate mappings and checks schema and data invariants. Matching cancelled and active rows provide evidence of rebooking. Read-only inspection cannot establish historical fixture preservation or prove that a duplicate insert was rejected.
+
 From the project root, run backend tests and package the application.
 
 ```powershell
@@ -128,6 +146,13 @@ npm ci
 npm test
 npm run build
 ```
+
+### Latest regression results
+
+- Ordinary Maven suite: 6 passed, 0 failures, 0 errors, 0 skipped (H2).
+- Frontend Vitest suite: 12 passed. The Vite production build succeeded.
+- The reported MySQL 8.0.46 V3 verification passed: 1 test, 0 failures, 0 errors, 0 skipped. Flyway validation and Hibernate initialization succeeded.
+- A complete fresh-schema migration run and historical fixture preservation remain unverified. The read-only V3 verification does not replace those behavioral tests.
 
 ## Current limitations
 
